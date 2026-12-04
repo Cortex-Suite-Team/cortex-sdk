@@ -1,5 +1,5 @@
 // Generated from shared/constants.json. Do not edit manually.
-export const DEFAULT_AUTH_URL = "https://cortexsuite.app";
+export const DEFAULT_AUTH_URL = "https://console.cortexsuite.app";
 export const AUTH_TOKEN_PATH = "/auth/token";
 export const AUTH_REFRESH_PATH = "/auth/refresh";
 export const WS_SUBPROTOCOL = "cortex-sdk.v1";

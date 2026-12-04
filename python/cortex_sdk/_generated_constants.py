@@ -2,7 +2,7 @@ from __future__ import annotations
 
 # Generated from shared/constants.json. Do not edit manually.
 
-DEFAULT_AUTH_URL: str = 'https://cortexsuite.app'
+DEFAULT_AUTH_URL: str = 'https://console.cortexsuite.app'
 AUTH_TOKEN_PATH: str = '/auth/token'
 AUTH_REFRESH_PATH: str = '/auth/refresh'
 WS_SUBPROTOCOL: str = 'cortex-sdk.v1'

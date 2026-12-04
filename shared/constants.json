@@ -1,5 +1,5 @@
 {
-  "DEFAULT_AUTH_URL": "https://cortexsuite.app",
+  "DEFAULT_AUTH_URL": "https://console.cortexsuite.app",
   "AUTH_TOKEN_PATH": "/auth/token",
   "AUTH_REFRESH_PATH": "/auth/refresh",
   "WS_SUBPROTOCOL": "cortex-sdk.v1",

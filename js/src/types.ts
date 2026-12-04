@@ -4,8 +4,8 @@ export interface CortexClientOptions {
   /**
    * Base URL of the Cortex auth service — origin only, no path component.
    * The SDK appends `/auth/token` and `/auth/refresh` automatically.
-   * @example "https://cortexsuite.app"
-   * @default "https://cortexsuite.app"
+   * @example "https://console.cortexsuite.app"
+   * @default "https://console.cortexsuite.app"
    */
   authUrl?: string;
   onMessage: (message: CortexMessage) => void;

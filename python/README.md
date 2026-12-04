@@ -19,7 +19,7 @@ def on_message(msg):
 async def main():
     client = CortexClient(
         api_key="your-api-key",
-        # auth_url="https://cortexsuite.app",  # optional override
+        # auth_url="https://console.cortexsuite.app",  # optional override
         on_message=on_message,
     )
     await client.connect()
