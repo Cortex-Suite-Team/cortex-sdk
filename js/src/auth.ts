@@ -5,7 +5,7 @@ import {
   TOKEN_REFRESH_BUFFER_MS,
 } from './constants.js';
 import { makeError } from './errors.js';
-import type { AuthTokenResponse, FetchFn } from './types.js';
+import type { AuthTokenResponse, FetchFn, LoginCredentials } from './types.js';
 
 function parseJwtExp(token: string): number | null {
   try {
@@ -36,12 +36,18 @@ export async function exchangeApiKey(
   authBaseUrl = DEFAULT_AUTH_URL,
   workerRef?: string,
   frontendUuid?: string,
+  credentials?: LoginCredentials,
 ): Promise<AuthTokenResponse> {
   // frontend_uuid is established here, once, at token exchange. The CP binds it
   // to the refresh/session identity; it must not be re-asserted on refresh.
   const bodyPayload: Record<string, string> = {};
   if (workerRef) bodyPayload['worker_ref'] = workerRef;
   if (frontendUuid) bodyPayload['frontend_uuid'] = frontendUuid;
+  // Runtime sign-in: the Control Plane verifies these itself; they never travel over WebSocket.
+  if (credentials) {
+    bodyPayload['login'] = credentials.login;
+    bodyPayload['password'] = credentials.password;
+  }
   const requestInit = {
     method: 'POST',
     headers: {

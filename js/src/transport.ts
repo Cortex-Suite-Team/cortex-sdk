@@ -8,7 +8,8 @@ export interface Transport {
   open(wsUrl: string, accessToken: string): Promise<void>;
   sendJson(message: unknown, timeoutMs: number): Promise<void>;
   sendBinary(data: Uint8Array, timeoutMs: number): Promise<void>;
-  close(code?: number, reason?: string): void;
+  /** silent: detach the socket first, so no further message or close event is delivered. */
+  close(code?: number, reason?: string, silent?: boolean): void;
   onText: ((data: string) => void) | null;
   onBinary: ((data: Uint8Array) => void) | null;
   onClose: ((code: number, reason: string) => void) | null;
@@ -102,10 +103,15 @@ export function createTransport(WS: WebSocketCtor, connectTimeoutMs: number, _is
       await sendWithTimeout(() => socket.send(data), Math.max(1, deadline - Date.now()));
     },
 
-    close(code = 1000, reason = 'disconnect') {
+    close(code = 1000, reason = 'disconnect', silent = false) {
       const socket = ws;
       ws = null;
       connectionGeneration++;
+      if (socket && silent) {
+        socket.onmessage = () => {};
+        socket.onclose = () => {};
+        socket.onerror = () => {};
+      }
       socket?.close(code, reason);
     },
   };

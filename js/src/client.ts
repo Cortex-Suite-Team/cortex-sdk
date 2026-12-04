@@ -32,6 +32,7 @@ import {
   sanitizeMessageAttachments,
 } from './files.js';
 import type {
+  AuthTokenResponse,
   CortexClientOptions,
   CortexMessage,
   SessionState,
@@ -50,6 +51,7 @@ import type {
   SessionContext,
   UploadFileOptions,
   NormalAuthTokenResponse,
+  LoginCredentials,
   SendMessageOptions,
 } from './types.js';
 
@@ -102,6 +104,7 @@ export class CortexClient {
   private _sessionOpenWaiter: Deferred<void> | null = null;
   private _sessionOpenTimer: ReturnType<typeof setTimeout> | null = null;
   private _suppressNextReconnect = false;
+  private _loginInFlight = false;
 
   private readonly _transport;
   private readonly _session;
@@ -210,8 +213,44 @@ export class CortexClient {
     debugLog(this._debugEnabled, '[sdk] CortexClient.sendMessage done');
   }
 
-  async sendLogin(credentials: { login: string; password: string }): Promise<void> {
-    await this._session.sendSystemLogin(credentials.login, credentials.password);
+  /**
+   * Sign in to a login_required worker over HTTPS (/auth/token); credentials never use the WebSocket.
+   * Dispatches system::auth accepted/denied locally, then opens the authenticated session.
+   */
+  async sendLogin(credentials: LoginCredentials): Promise<void> {
+    const preAuthRefreshToken = this._refreshToken;
+    if (!this._authRequired || this._session.sessionId || !preAuthRefreshToken || this._loginInFlight) {
+      throw makeError('invalid_state', 'Sign-in is only valid while the worker requires it');
+    }
+    this._loginInFlight = true;
+    try {
+      let response: AuthTokenResponse;
+      try {
+        response = await exchangeApiKey(
+          this._options.apiKey,
+          this._platform.fetchFn,
+          this._options.authUrl,
+          this._options.workerRef,
+          ensureFrontendUuid(),
+          credentials,
+        );
+      } catch (error) {
+        if (!this._isCurrentPreAuth(preAuthRefreshToken)) throw error;
+        this._dispatchLocalAuth('denied');
+        if ((error as { code?: unknown }).code === 'access_denied') return;
+        throw error;
+      }
+      if (!this._isCurrentPreAuth(preAuthRefreshToken)) {
+        throw makeError('invalid_state', 'Sign-in was superseded by a new connection');
+      }
+      if (response.auth_required === true || !asRecord(response.runtime_bootstrap)) {
+        this._dispatchLocalAuth('denied');
+        throw makeError('transport_protocol_violation', 'Sign-in did not return a runtime bootstrap');
+      }
+      await this._openAuthenticatedSession(response);
+    } finally {
+      this._loginInFlight = false;
+    }
   }
 
   setDebugLoggingEnabled(enabled: boolean): void {
@@ -355,6 +394,44 @@ export class CortexClient {
     this._scheduleTokenRefresh();
   }
 
+  private _isCurrentPreAuth(preAuthRefreshToken: string): boolean {
+    return !this._disconnectRequested && this._authRequired && !this._session.sessionId
+      && this._refreshToken === preAuthRefreshToken;
+  }
+
+  private _dispatchLocalAuth(state: 'accepted' | 'denied') {
+    this._dispatchMessage({ type: 'system::auth', schema: '1.0', payload: { state }, ts: new Date().toISOString() });
+  }
+
+  private async _openAuthenticatedSession(response: NormalAuthTokenResponse): Promise<void> {
+    // Post-auth tokens are installed before accepted/opened. The pre-auth channel's timers and
+    // any later close or message are discarded; an in-flight pre-auth refresh cannot overwrite them.
+    this._stopBackgroundActivity();
+    this._accessToken = response.access_token;
+    this._refreshToken = response.refresh_token;
+    this._wsUrl = response.ws_url;
+    this._cpApiUrl = normalizeOptionalBaseUrl(response.cp_api_url) ?? this._cpApiUrl;
+    this._authRequired = false;
+    this._fileTransfers.abortAll();
+    this._transport.close(1000, 'reauthenticated', true);
+    this._channelState = 'CLOSED';
+    this._dispatchLocalAuth('accepted');
+    this._bootstrapMeta = asRecord(asRecord(response.runtime_bootstrap.trigger_payload)?.meta);
+    this._sessionMeta = this._bootstrapMeta;
+    try {
+      await this._openChannel();
+      this._session.setTransport(this._transport, this._options.sendTimeout);
+      const openWaiter = this._createSessionOpenWaiter();
+      await this._session.sendInit(response.runtime_bootstrap);
+      await openWaiter;
+    } catch (error) {
+      this._cleanupFailedConnect();
+      throw error;
+    }
+    this._startLiveness();
+    this._scheduleTokenRefresh();
+  }
+
   private async _openChannel(): Promise<void> {
     if (!this._wsUrl || !this._accessToken) throw new Error('Auth not completed');
     this._suppressNextReconnect = false;
@@ -486,19 +563,6 @@ export class CortexClient {
       return;
     }
 
-    // After system::login succeeds, SM delivers new post-auth tokens in the accepted payload.
-    // Update stored tokens so client.accessToken returns the non-pre-auth token by the
-    // time system::opened fires and the widget creates the history client.
-    if (msg.type === 'system::auth' && msg.payload['state'] === 'accepted') {
-      const p = msg.payload as Record<string, unknown>;
-      if (typeof p['access_token'] === 'string' && p['access_token']) {
-        this._accessToken = p['access_token'];
-      }
-      if (typeof p['refresh_token'] === 'string' && p['refresh_token']) {
-        this._refreshToken = p['refresh_token'];
-      }
-    }
-
     if (msg.type === 'system::opened') {
       const sessionContext = extractSessionContext(msg);
       this._sessionContext = sessionContext;
@@ -588,13 +652,12 @@ export class CortexClient {
   }
 
   private async _maybeRefreshToken() {
-    if (!this._refreshToken) throw makeError('auth_refresh_failed', 'No refresh token');
+    const refreshToken = this._refreshToken;
+    if (!refreshToken) throw makeError('auth_refresh_failed', 'No refresh token');
     if (!this._accessToken || isTokenExpiringSoon(this._accessToken)) {
-      this._accessToken = await refreshAccessToken(
-        this._refreshToken,
-        this._platform.fetchFn,
-        this._options.authUrl,
-      );
+      const accessToken = await refreshAccessToken(refreshToken, this._platform.fetchFn, this._options.authUrl);
+      // A result for a replaced refresh token (e.g. pre-auth after sign-in) is discarded.
+      if (this._refreshToken === refreshToken) this._accessToken = accessToken;
     }
   }
 
@@ -604,13 +667,11 @@ export class CortexClient {
 
     // Check every 30s — if token is expiring soon, refresh proactively
     this._tokenRefreshTimer = setInterval(async () => {
-      if (this._accessToken && isTokenExpiringSoon(this._accessToken) && this._refreshToken) {
+      const refreshToken = this._refreshToken;
+      if (this._accessToken && isTokenExpiringSoon(this._accessToken) && refreshToken) {
         try {
-          this._accessToken = await refreshAccessToken(
-            this._refreshToken,
-            this._platform.fetchFn,
-            this._options.authUrl,
-          );
+          const accessToken = await refreshAccessToken(refreshToken, this._platform.fetchFn, this._options.authUrl);
+          if (this._refreshToken === refreshToken) this._accessToken = accessToken;
         } catch {
           // Will fail at next reconnect and surface there
         }

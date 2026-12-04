@@ -6,7 +6,7 @@
  * - connect() in auth-required path: WS opens, system::init NOT sent, resolves immediately
  * - system::auth before system::opened does not trigger transport_protocol_violation
  * - system::opened after login sets session context
- * - sendLogin sends system::login (not chat::message)
+ * - sendLogin signs in over HTTPS /auth/token; no credential frame on the WebSocket
  * - sendMessage (chat::message) still works normally after session opens
  */
 import { startMockServer, FIXED_SESSION_ID } from './mock-server.js';
@@ -197,38 +197,19 @@ describe('connect() auth-required path', () => {
 
   it('system::opened after login sets sessionId and sessionContext', async () => {
     const received: CortexMessage[] = [];
-    let connectedWs: import('ws').WebSocket | null = null;
-
-    const server = await startMockServer({
-      authRequired: true,
-      autoInitEcho: false,
-      onWsMessage: (parsed, ws) => {
-        connectedWs = ws;
-        if (parsed['type'] === 'system::login') {
-          // simulate successful login: send accepted then opened
-          server.sendTo(ws, makeAuthFrame('accepted'));
-          server.sendTo(ws, makeOpenedEnvelope());
-        }
-      },
-    });
+    const server = await startMockServer({ authRequired: true, autoInitEcho: true });
     const client = makeClient(server, (msg) => received.push(msg));
 
     try {
       await client.connect();
-
-      // send login
       await client.sendLogin({ login: 'alice', password: 's3cr3t' });
-
-      // wait for system::opened to be processed
-      await waitFor(() => client.sessionId !== null);
 
       expect(client.sessionId).toBe(FIXED_SESSION_ID);
       expect(client.sessionContext?.sessionId).toBe(FIXED_SESSION_ID);
-      expect(client.sessionContext?.identity?.userId).toBe('user_1');
-
-      // accepted and opened should both be dispatched
-      expect(received.some((m) => m.type === 'system::auth' && m.payload['state'] === 'accepted')).toBe(true);
-      expect(received.some((m) => m.type === 'system::opened')).toBe(true);
+      const accepted = received.findIndex((m) => m.type === 'system::auth' && m.payload['state'] === 'accepted');
+      const opened = received.findIndex((m) => m.type === 'system::opened');
+      expect(accepted).toBeGreaterThanOrEqual(0);
+      expect(opened).toBeGreaterThan(accepted);
     } finally {
       await client.disconnect();
       await server.close();
@@ -237,54 +218,26 @@ describe('connect() auth-required path', () => {
 });
 
 // ---------------------------------------------------------------------------
-// sendLogin / sendChatMessage routing
+// sendLogin: HTTPS only (cortex #3180)
 // ---------------------------------------------------------------------------
 
-describe('sendLogin sends system::login', () => {
-  it('produces system::login envelope with login and password', async () => {
-    let connectedWs: import('ws').WebSocket | null = null;
-
-    const server = await startMockServer({
-      authRequired: true,
-      autoInitEcho: false,
-      onWsMessage: (_parsed, ws) => { connectedWs = ws; },
-    });
+describe('sendLogin signs in over HTTPS, never over WebSocket', () => {
+  it('posts credentials to /auth/token and sends no system::login or chat::message frame', async () => {
+    const server = await startMockServer({ authRequired: true, autoInitEcho: true });
     const client = makeClient(server, () => {});
 
     try {
       await client.connect();
       await client.sendLogin({ login: 'alice@example.com', password: 'hunter2' });
 
-      await waitFor(() => server.received.some((f) => f['type'] === 'system::login'));
-
-      const loginFrame = server.received.find((f) => f['type'] === 'system::login')!;
-      expect(loginFrame['type']).toBe('system::login');
-      const payload = loginFrame['payload'] as Record<string, unknown>;
-      expect(payload['login']).toBe('alice@example.com');
-      expect(payload['password']).toBe('hunter2');
-      // must NOT have a session_id (pre-session)
-      expect(loginFrame['session_id']).toBeUndefined();
-    } finally {
-      await client.disconnect();
-      await server.close();
-    }
-  });
-
-  it('sendLogin does NOT produce chat::message', async () => {
-    const server = await startMockServer({
-      authRequired: true,
-      autoInitEcho: false,
-    });
-    const client = makeClient(server, () => {});
-
-    try {
-      await client.connect();
-      await client.sendLogin({ login: 'alice', password: 'pw' });
-
-      await waitFor(() => server.received.some((f) => f['type'] === 'system::login'));
-
-      const chatFrames = server.received.filter((f) => f['type'] === 'chat::message');
-      expect(chatFrames).toHaveLength(0);
+      const loginBodies = server.authTokenBodies.filter((body) => 'login' in body);
+      expect(loginBodies).toHaveLength(1);
+      expect(loginBodies[0]['login']).toBe('alice@example.com');
+      expect(loginBodies[0]['password']).toBe('hunter2');
+      expect(server.received.some((f) => f['type'] === 'system::login')).toBe(false);
+      expect(server.received.some((f) => f['type'] === 'chat::message')).toBe(false);
+      expect(server.receivedFrames.join(' ')).not.toContain('hunter2');
+      expect(server.receivedFrames.join(' ')).not.toContain('alice@example.com');
     } finally {
       await client.disconnect();
       await server.close();
@@ -292,25 +245,14 @@ describe('sendLogin sends system::login', () => {
   });
 
   it('sendMessage (chat::message) still works after session opens post-login', async () => {
-    const server = await startMockServer({
-      authRequired: true,
-      autoInitEcho: false,
-      autoChatAnswer: false,
-      onWsMessage: (parsed, ws) => {
-        if (parsed['type'] === 'system::login') {
-          server.sendTo(ws, makeOpenedEnvelope());
-        }
-      },
-    });
+    const server = await startMockServer({ authRequired: true, autoInitEcho: true, autoChatAnswer: false });
     const client = makeClient(server, () => {});
 
     try {
       await client.connect();
       await client.sendLogin({ login: 'alice', password: 'pw' });
-      await waitFor(() => client.sessionId !== null);
 
       await client.sendMessage({ content: 'Hello after login' });
-
       await waitFor(() => server.received.some((f) => f['type'] === 'chat::message'));
 
       const chatFrame = server.received.find((f) => f['type'] === 'chat::message')!;

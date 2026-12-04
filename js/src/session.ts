@@ -39,7 +39,6 @@ export interface SessionController {
   sendResync(): Promise<void>;
   sendStop(): Promise<void>;
   sendChatMessage(content: string | string[], attachments: SessionFileAttachmentInput[] | undefined, meta?: Record<string, unknown>): Promise<void>;
-  sendSystemLogin(login: string, password: string): Promise<void>;
   sendEscalationReply(
     escalationId: string,
     waitToken: string,
@@ -275,17 +274,6 @@ export function createSession(
 
     async sendChatMessage(content: string | string[], attachments: SessionFileAttachmentInput[] | undefined, meta?: Record<string, unknown>): Promise<void> {
       return send(buildEnvelope('chat::message', buildMessagePayload(content, attachments, meta)));
-    },
-
-    sendSystemLogin(login: string, password: string): Promise<void> {
-      const envelope: Record<string, unknown> = {
-        type: 'system::login',
-        schema: SCHEMA_VERSION,
-        payload: { login, password },
-        ts: new Date().toISOString(),
-      };
-      if (_tenantId) envelope['tenant_id'] = _tenantId;
-      return send(envelope);
     },
 
     sendEscalationReply(

@@ -41,6 +41,8 @@ export interface MockServerOptions {
   refreshToken?: string;
   /** When true, /auth/token returns auth_required:true (no runtime_bootstrap). */
   authRequired?: boolean;
+  /** HTTPS login on /auth/token: password "wrong" is denied; delay simulates a slow CP. */
+  loginDelayMs?: number;
   /** Built-in single-file fakes for file::* requests (default true). */
   autoFileTransport?: boolean;
 }
@@ -56,6 +58,10 @@ export interface MockServer {
   readonly receivedMessageCount: number;
   received: Array<Record<string, unknown>>;
   receivedFrames: string[];
+  /** Parsed JSON bodies of every /auth/token request. */
+  authTokenBodies: Array<Record<string, unknown>>;
+  /** Access token presented by each WebSocket connection, in order. */
+  wsAccessTokens: string[];
   clients: Set<WebSocket>;
   dropConnections(): void;
   broadcast(msg: Record<string, unknown>): void;
@@ -151,6 +157,7 @@ export function startMockServer(options: MockServerOptions = {}): Promise<MockSe
     refreshedAccessToken = 'access_token_v2',
     refreshToken = FIXED_REFRESH_TOKEN,
     authRequired = false,
+    loginDelayMs = 0,
   } = options;
 
   resetSeq();
@@ -158,6 +165,8 @@ export function startMockServer(options: MockServerOptions = {}): Promise<MockSe
   return new Promise((resolve) => {
     const received: Array<Record<string, unknown>> = [];
     const receivedFrames: string[] = [];
+    const authTokenBodies: Array<Record<string, unknown>> = [];
+    const wsAccessTokens: string[] = [];
     const clients = new Set<WebSocket>();
     const schemaViolations: SchemaViolation[] = [];
     const injections: InjectedError[] = [];
@@ -232,6 +241,34 @@ export function startMockServer(options: MockServerOptions = {}): Promise<MockSe
               error: injection.code,
               message: `Injected ${injection.code}`,
             }));
+            return;
+          }
+
+          let tokenBody: Record<string, unknown> = {};
+          try { tokenBody = JSON.parse(Buffer.concat(chunks).toString() || '{}') as Record<string, unknown>; } catch { /* empty */ }
+          authTokenBodies.push(tokenBody);
+          if (authRequired && ('login' in tokenBody || 'password' in tokenBody)) {
+            const denied = tokenBody['password'] === 'wrong';
+            setTimeout(() => {
+              if (denied) {
+                res.writeHead(401, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ error: 'access_denied', message: 'Access denied.' }));
+                return;
+              }
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({
+                ws_url: wsUrl,
+                cp_api_url: `http://127.0.0.1:${httpPort}`,
+                access_token: 'post_auth_access_token',
+                refresh_token: 'post_auth_refresh_token',
+                runtime_bootstrap: {
+                  execution_mode: 'production',
+                  bundle_url: '/api/runtime/releases/42/bundle/',
+                  checksum: 'sha256:release_42',
+                  session_context: { identity: { tenant_id: 'tenant_test', project_id: 'project_test', user_uuid: 'uuid-user-1' } },
+                },
+              }));
+            }, loginDelayMs);
             return;
           }
 
@@ -347,7 +384,10 @@ export function startMockServer(options: MockServerOptions = {}): Promise<MockSe
     wss.on('connection', (ws, req) => {
       wsConnectionCount++;
       const protocols = req.headers['sec-websocket-protocol'] ?? '';
-      const hasJwtProtocol = protocols.split(',').some((protocol) => protocol.trim().startsWith('cortex-sdk.jwt.'));
+      const jwtProtocol = protocols.split(',').map((protocol) => protocol.trim())
+        .find((protocol) => protocol.startsWith('cortex-sdk.jwt.'));
+      const hasJwtProtocol = jwtProtocol !== undefined;
+      if (jwtProtocol) wsAccessTokens.push(jwtProtocol.slice('cortex-sdk.jwt.'.length));
       if (!hasJwtProtocol) {
         ws.close(4001, 'auth_invalid');
         return;
@@ -539,6 +579,8 @@ export function startMockServer(options: MockServerOptions = {}): Promise<MockSe
         return received.length;
       },
       received,
+      authTokenBodies,
+      wsAccessTokens,
       receivedFrames,
       clients,
 

@@ -69,6 +69,12 @@ export interface AuthRequiredTokenResponse {
 
 export type AuthTokenResponse = NormalAuthTokenResponse | AuthRequiredTokenResponse;
 
+/** Runtime sign-in credentials; sent only in the HTTPS /auth/token body, never over WebSocket. */
+export interface LoginCredentials {
+  login: string;
+  password: string;
+}
+
 export type FileScope = 'session' | 'project';
 
 export type SessionFileOwnerRole = 'user' | 'assistant' | 'operator' | 'system';
