@@ -101,7 +101,7 @@ jobs:
           path: |
             js/dist/
           if-no-files-found: error
-          retention-days: 90
+          retention-days: 3
 
   build-python:
     runs-on: ubuntu-latest
@@ -140,7 +140,7 @@ jobs:
           name: python-dist
           path: python/dist/*
           if-no-files-found: error
-          retention-days: 90
+          retention-days: 3
 
   verify-release:
     runs-on: ubuntu-latest
@@ -580,7 +580,7 @@ jobs:
             package.sha256
             release-source.txt
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 3
 
       - name: Publish exact qualified tarball
         env:

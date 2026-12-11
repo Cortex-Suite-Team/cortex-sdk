@@ -124,7 +124,7 @@ jobs:
           name: js-browser-artifacts
           path: js/dist/browser
           if-no-files-found: error
-          retention-days: 90
+          retention-days: 1
 
       - name: Upload Node artifacts
         uses: actions/upload-artifact@v6
@@ -134,7 +134,7 @@ jobs:
             js/dist/node
             js/dist/types
           if-no-files-found: error
-          retention-days: 90
+          retention-days: 1
 
   build-python:
     runs-on: ubuntu-latest
@@ -171,7 +171,7 @@ jobs:
           name: python-package-artifacts
           path: python/dist/*
           if-no-files-found: error
-          retention-days: 90
+          retention-days: 1
 
   prune-build-artifacts:
     needs: [build-js, build-python]
